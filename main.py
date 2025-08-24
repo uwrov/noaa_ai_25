@@ -57,11 +57,24 @@ ground_truth_image = img
 img_tensor = PIL_to_tensor(img).float() / 255.0
 ground_truth_features = dift.forward(img_tensor, prompt=prompt, up_ft_index=1, ensemble_size=8)
 
-mask_generator = SAM2AutomaticMaskGenerator(sam2)
+mask_generator = SAM2AutomaticMaskGenerator(
+    model=sam2,
+    points_per_side=64,
+    points_per_batch=128,
+    pred_iou_thresh=0.7,
+    stability_score_thresh=0.92,
+    stability_score_offset=0.7,
+    crop_n_layers=1,
+    box_nms_thresh=0.7,
+    crop_n_points_downscale_factor=2,
+    min_mask_region_area=5.0,
+    use_m2m=True,
+)
 
-for i, frame in enumerate(os.listdir(dir)):
+for i, frame in enumerate(sorted(os.listdir(dir))):
     print(f"Processing frame {i}...")
     frame_path = os.path.join(dir, frame)
+    print(frame_path)
 
     # SAM2
     img = Image.open(frame_path)
