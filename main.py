@@ -2,7 +2,6 @@ import os
 
 import hydra
 from hydra.core.global_hydra import GlobalHydra
-from hydra.initialize import initialize_config_dir
 import torch
 import numpy as np
 from PIL import Image
@@ -14,6 +13,8 @@ from sam2_dir.sam2.build_sam import build_sam2
 
 # Patch huggingface
 import huggingface_hub
+
+from viz import show_anns, Demo
 huggingface_hub.cached_download = huggingface_hub.hf_hub_download
 
 # Patch xformers
@@ -26,6 +27,8 @@ diffusers.DiffusionPipeline.enable_xformers_memory_efficient_attention = safe_xf
 
 from dift import SDFeaturizer
 
+DIFT_IMG_SIZE = 448
+
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
 
 dir = "frames"
@@ -33,28 +36,6 @@ dir = "frames"
 PIL_to_tensor = transforms.Compose([
     transforms.PILToTensor()
 ])
-
-def show_anns(anns, borders=True):
-    if len(anns) == 0:
-        return
-    sorted_anns = sorted(anns, key=(lambda x: x['area']), reverse=True)
-    ax = plt.gca()
-    ax.set_autoscale_on(False)
-
-    img = np.ones((sorted_anns[0]['segmentation'].shape[0], sorted_anns[0]['segmentation'].shape[1], 4))
-    img[:, :, 3] = 0
-    for ann in sorted_anns:
-        m = ann['segmentation']
-        color_mask = np.concatenate([np.random.random(3), [0.5]])
-        img[m] = color_mask 
-        if borders:
-            import cv2
-            contours, _ = cv2.findContours(m.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE) 
-            # Try to smooth contours
-            contours = [cv2.approxPolyDP(contour, epsilon=0.01, closed=True) for contour in contours]
-            cv2.drawContours(img, contours, -1, (0, 0, 1, 0.4), thickness=1) 
-
-    ax.imshow(img)
 
 sam2_checkpoint = "./sam2_dir/checkpoints/sam2.1_hiera_large.pt"
 model_cfg = "sam2.1/sam2.1_hiera_l.yaml"
@@ -64,6 +45,17 @@ hydra.initialize(config_path="./sam2_dir/sam2/configs", version_base=None)
 
 sam2 = build_sam2(model_cfg, sam2_checkpoint, device=device, apply_postprocessing=False)
 dift = SDFeaturizer(sd_id='stabilityai/stable-diffusion-2-1')
+
+img_list = []
+features = []
+prompt = f'an image of a black sea bass'
+
+img = Image.open("ground_truth_bass.jpeg")
+img = img.convert('RGB')
+img = img.resize((DIFT_IMG_SIZE, DIFT_IMG_SIZE))
+ground_truth_image = img
+img_tensor = PIL_to_tensor(img).float() / 255.0
+ground_truth_features = dift.forward(img_tensor, prompt=prompt, up_ft_index=1, ensemble_size=8)
 
 mask_generator = SAM2AutomaticMaskGenerator(sam2)
 
@@ -75,7 +67,19 @@ for i, frame in enumerate(os.listdir(dir)):
     img = Image.open(frame_path)
     img = np.array(img.convert("RGB"))
     masks = mask_generator.generate(img)
+    plt.figure(figsize=(20, 20))
+    plt.imshow(img)
+    show_anns(masks)
+    plt.axis('off')
+    plt.savefig("sam2.png")
 
     # DIFT
-    img_tensor = PIL_to_tensor(Image.open(frame_path)).float() / 255.0
-    dift.forward(img_tensor, prompt="test", ensemble_size=2)
+    img = Image.open(frame_path)
+    img = img.convert('RGB')
+    img = img.resize((DIFT_IMG_SIZE, DIFT_IMG_SIZE))
+    img_tensor = PIL_to_tensor(img).float() / 255.0
+    img_features = dift.forward(img_tensor, prompt="test", ensemble_size=2)
+    demo = Demo([ground_truth_image, img], torch.cat([ground_truth_features, img_features], axis=0), DIFT_IMG_SIZE)
+    demo.plot_img_pairs()
+    demo.simulate_click(100, 150)
+    demo.fig.savefig("dift.png")
