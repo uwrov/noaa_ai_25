@@ -1,3 +1,4 @@
+Download bass video [here](https://vimeo.com/515388373/99dee8df99)
 
 ```
 conda create -n noaa_ai python=3.10
