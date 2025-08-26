@@ -27,7 +27,7 @@ diffusers.DiffusionPipeline.enable_xformers_memory_efficient_attention = safe_xf
 
 from dift import SDFeaturizer
 
-DIFT_IMG_SIZE = 448
+DIFT_IMG_SIZE = 896
 
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
 
@@ -50,7 +50,7 @@ img_list = []
 features = []
 prompt = f'an image of a black sea bass'
 
-img = Image.open("ground_truth_bass.jpeg")
+img = Image.open("canonical_images/frame_002158.jpg")
 img = img.convert('RGB')
 img = img.resize((DIFT_IMG_SIZE, DIFT_IMG_SIZE))
 ground_truth_image = img
@@ -72,19 +72,27 @@ mask_generator = SAM2AutomaticMaskGenerator(
 )
 
 for i, frame in enumerate(sorted(os.listdir(dir))):
+    # First frame a fish appears is 188
+    if i < 188:
+        continue
+
+    # Process every few frames for now
+    if i % 10 != 0:
+        continue
+
     print(f"Processing frame {i}...")
     frame_path = os.path.join(dir, frame)
     print(frame_path)
 
     # SAM2
-    img = Image.open(frame_path)
-    img = np.array(img.convert("RGB"))
-    masks = mask_generator.generate(img)
-    plt.figure(figsize=(20, 20))
-    plt.imshow(img)
-    show_anns(masks)
-    plt.axis('off')
-    plt.savefig("sam2.png")
+    # img = Image.open(frame_path)
+    # img = np.array(img.convert("RGB"))
+    # masks = mask_generator.generate(img)
+    # plt.figure(figsize=(20, 20))
+    # plt.imshow(img)
+    # show_anns(masks)
+    # plt.axis('off')
+    # plt.savefig("sam2.png")
 
     # DIFT
     img = Image.open(frame_path)
@@ -94,5 +102,6 @@ for i, frame in enumerate(sorted(os.listdir(dir))):
     img_features = dift.forward(img_tensor, prompt="test", ensemble_size=2)
     demo = Demo([ground_truth_image, img], torch.cat([ground_truth_features, img_features], axis=0), DIFT_IMG_SIZE)
     demo.plot_img_pairs()
-    demo.simulate_click(100, 150)
-    demo.fig.savefig("dift.png")
+    demo.simulate_click(600, 440)
+    demo.fig.savefig(f"dift_output/dift_{i}.png")
+    plt.close(demo.fig)
