@@ -15,7 +15,7 @@ cd ../../..
 
 pip install diffusers==0.15.0
 pip install transformers==4.29.2
-pip install opencv-python matplotlib
+pip install opencv-python matplotlib scikit-image
 
 ./split_mp4.sh
 export PYTHONPATH=$PYTHONPATH:$PWD/sam2_dir/

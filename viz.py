@@ -3,6 +3,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import cv2
+from math import sqrt
 
 class Demo:
     def __init__(self, imgs, ft, img_size):
@@ -12,6 +14,29 @@ class Demo:
         self.img_size = img_size
         self.fig = None
         self.axes = None
+
+    def get_heatmap(self, x, y):
+        """Process a click at coordinates (x, y) on the source image"""
+        with torch.no_grad():
+            x, y = int(np.round(x)), int(np.round(y))
+            src_ft = self.ft[0].unsqueeze(0)
+            src_ft = nn.Upsample(size=(self.img_size, self.img_size), mode='bilinear')(src_ft)
+            src_vec = src_ft[0, :, y, x].view(1, -1)  # 1, C
+            del src_ft
+            torch.cuda.empty_cache()
+            
+            trg_ft = nn.Upsample(size=(self.img_size, self.img_size), mode='bilinear')(self.ft[1:]) # N, C, H, W
+            trg_vec = trg_ft.view(self.num_imgs - 1, -1, self.img_size * self.img_size) # N, C, HW
+            del trg_ft
+            torch.cuda.empty_cache()
+            
+            src_vec = F.normalize(src_vec) # 1, C
+            trg_vec = F.normalize(trg_vec) # N, C, HW
+            cos_map = torch.matmul(src_vec, trg_vec).view(self.num_imgs - 1, self.img_size, self.img_size).cpu().numpy() # N, H, W
+            
+            heatmap = cos_map[0]
+            
+            return heatmap
     
     def process_click(self, x, y, alpha=0.45, scatter_size=70):
         """Process a click at coordinates (x, y) on the source image"""
@@ -100,3 +125,51 @@ def show_anns(anns, borders=True):
             cv2.drawContours(img, contours, -1, (0, 0, 1, 0.4), thickness=1) 
 
     ax.imshow(img)
+
+def plot_blobs(img, blobs):
+    img_for_viz = np.array(img) 
+
+    for blob in blobs:
+        y, x, r = blob
+        
+        y, x, r = int(y), int(x), int(r)
+
+        x1, y1 = x - r, y - r
+        x2, y2 = x + r, y + r
+        cv2.rectangle(img_for_viz, (x1, y1), (x2, y2), (255, 0, 0), 2)
+
+    plt.figure(figsize=(12, 12))
+    plt.imshow(img_for_viz)
+    plt.axis('off')
+    return plt
+
+def plot_heatmap(img, heatmap):
+    img_for_viz = np.array(img) 
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(20, 10))
+
+    ax1.imshow(img_for_viz)
+    ax1.set_title('Original Image')
+    ax1.axis('off')
+
+    ax2.imshow(img_for_viz)
+    ax2.imshow(heatmap, cmap='jet', alpha=0.5)
+    ax2.set_title('Image with Heatmap')
+    ax2.axis('off')
+
+    plt.tight_layout()
+
+
+    return plt
+
+def plot_canon_points(img, points):
+    img_for_viz = np.array(img) 
+
+
+    plt.imshow(img_for_viz)
+    plt.axis('off')
+    for (x, y) in points:
+        plt.scatter(x, y, c='r', s=70)
+
+    return plt
+
