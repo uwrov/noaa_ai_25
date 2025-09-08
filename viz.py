@@ -224,9 +224,9 @@ def plot_image_for_labeling(img, pos=True):
     ax.axis('off')
 
     if pos:
-        title = "Click POSITIVE examples of bass. Hit q to finish"
+        title = "Click POSITIVE examples of bass. Hit q to finish. Hit backspace to remove the last annotation."
     else:
-        title = "Click NEGATIVE examples of bass (shrubs, other plants). Hit q to finish"
+        title = "Click NEGATIVE examples of bass (shrubs, other plants). Hit q to finish. Hit backspace to remove the last annotation."
 
     ax.set_title(title, fontsize=14, fontweight='bold')
     

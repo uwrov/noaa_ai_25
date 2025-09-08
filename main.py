@@ -19,6 +19,25 @@ from skimage.feature import blob_log, blob_dog
 import torch.nn as nn
 import torch.nn.functional as F
 import cv2
+from scipy import ndimage
+from skimage.segmentation import watershed
+from skimage.morphology import local_maxima
+from sklearn.cluster import DBSCAN, MeanShift
+from scipy.ndimage import label, maximum_filter
+from skimage.morphology import disk, opening, closing
+from skimage.measure import regionprops
+from sam2_dir.sam2.sam2_image_predictor import SAM2ImagePredictor
+from skimage.feature import blob_log, blob_dog
+import torch.nn as nn
+import torch.nn.functional as F
+import cv2
+from scipy import ndimage
+from skimage.segmentation import watershed
+from skimage.morphology import local_maxima
+from sklearn.cluster import DBSCAN, MeanShift
+from scipy.ndimage import label, maximum_filter
+from skimage.morphology import disk, opening, closing
+from skimage.measure import regionprops
 
 try:
     profile
@@ -132,12 +151,421 @@ def get_heatmap(src_vecs, target_vec):
 
 files = os.listdir(dir)
 RANDOM = True
-NEG_WEIGHT = 0.4
+NEG_WEIGHT = 0.75
 
 if RANDOM:
     random.shuffle(files)
 else:
     files = sorted(files)
+
+# ============= BLOB DETECTION ALGORITHMS SUITE =============
+
+def watershed_peaks(heatmap, threshold=0.85):
+    """Original watershed-based peak detection."""
+    # smoothed = ndimage.gaussian_filter(heatmap, sigma=1.0)
+    
+    local_maxima_mask = local_maxima(heatmap)
+    
+    high_confidence_maxima = local_maxima_mask & (heatmap > threshold)
+    
+    markers, _ = ndimage.label(high_confidence_maxima)
+    
+    labels = watershed(-heatmap, markers, mask=heatmap > threshold * 0.5)
+    
+    centers = []
+    boxes = []
+    
+    for label_id in range(1, np.max(labels) + 1):
+        mask = labels == label_id
+        # if np.sum(mask) < 10:  # Skip very small regions
+        #     continue
+            
+        # Find centroid
+        coords = np.where(mask)
+        y_center = int(np.mean(coords[0]))
+        x_center = int(np.mean(coords[1]))
+        
+        # Create bounding box
+        y_min, y_max = np.min(coords[0]), np.max(coords[0])
+        x_min, x_max = np.min(coords[1]), np.max(coords[1])
+        
+        # Add some padding
+        padding = 10
+        x1 = max(0, x_min - padding)
+        y1 = max(0, y_min - padding)
+        x2 = min(heatmap.shape[1], x_max + padding)
+        y2 = min(heatmap.shape[0], y_max + padding)
+        
+        centers.append([x_center, y_center])
+        boxes.append([x1, y1, x2, y2])
+    
+    return centers, boxes
+
+def adaptive_threshold_blobs(heatmap, min_threshold=0.5, max_threshold=0.9, num_thresholds=5, min_area=50):
+    """Multi-threshold connected components for multi-scale detection."""
+    centers = []
+    boxes = []
+    used_pixels = np.zeros_like(heatmap, dtype=bool)
+    
+    thresholds = np.linspace(max_threshold, min_threshold, num_thresholds)
+    
+    for thresh in thresholds:
+        binary = (heatmap > thresh) & ~used_pixels
+        
+        # Apply morphological operations
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        binary = cv2.morphologyEx(binary.astype(np.uint8), cv2.MORPH_CLOSE, kernel)
+        
+        labeled, num_features = label(binary)
+        
+        for i in range(1, num_features + 1):
+            mask = labeled == i
+            if np.sum(mask) < min_area:
+                continue
+                
+            coords = np.where(mask)
+            y_center = int(np.mean(coords[0]))
+            x_center = int(np.mean(coords[1]))
+            
+            y_min, y_max = np.min(coords[0]), np.max(coords[0])
+            x_min, x_max = np.min(coords[1]), np.max(coords[1])
+            
+            padding = 10
+            x1 = max(0, x_min - padding)
+            y1 = max(0, y_min - padding)
+            x2 = min(heatmap.shape[1], x_max + padding)
+            y2 = min(heatmap.shape[0], y_max + padding)
+            
+            centers.append([x_center, y_center])
+            boxes.append([x1, y1, x2, y2])
+            
+            used_pixels |= mask
+    
+    return centers, boxes
+
+def dbscan_clustering_blobs(heatmap, threshold=0.5, eps=20, min_samples=10):
+    """DBSCAN clustering for handling clustered fish."""
+    high_conf_pixels = np.where(heatmap > threshold)
+    points = np.column_stack((high_conf_pixels[1], high_conf_pixels[0]))  # x, y format
+    
+    if len(points) == 0:
+        return [], []
+    
+    # Weight by confidence
+    weights = heatmap[high_conf_pixels]
+    
+    # Perform DBSCAN
+    clustering = DBSCAN(eps=eps, min_samples=min_samples).fit(points, sample_weight=weights)
+    
+    centers = []
+    boxes = []
+    
+    unique_labels = set(clustering.labels_)
+    unique_labels.discard(-1)  # Remove noise label
+    
+    for label_id in unique_labels:
+        cluster_mask = clustering.labels_ == label_id
+        cluster_points = points[cluster_mask]
+        cluster_weights = weights[cluster_mask]
+        
+        # Weighted centroid
+        x_center = int(np.average(cluster_points[:, 0], weights=cluster_weights))
+        y_center = int(np.average(cluster_points[:, 1], weights=cluster_weights))
+        
+        # Bounding box
+        x_min, y_min = np.min(cluster_points, axis=0)
+        x_max, y_max = np.max(cluster_points, axis=0)
+        
+        padding = 15
+        x1 = max(0, x_min - padding)
+        y1 = max(0, y_min - padding)
+        x2 = min(heatmap.shape[1], x_max + padding)
+        y2 = min(heatmap.shape[0], y_max + padding)
+        
+        centers.append([x_center, y_center])
+        boxes.append([x1, y1, x2, y2])
+    
+    return centers, boxes
+
+def mean_shift_blobs(heatmap, threshold=0.6, bandwidth=30):
+    """Mean shift clustering for smooth density-based detection."""
+    high_conf_pixels = np.where(heatmap > threshold)
+    points = np.column_stack((high_conf_pixels[1], high_conf_pixels[0]))
+    
+    if len(points) == 0:
+        return [], []
+    
+    # Sample if too many points
+    if len(points) > 5000:
+        indices = np.random.choice(len(points), 5000, replace=False)
+        points = points[indices]
+    
+    ms = MeanShift(bandwidth=bandwidth, bin_seeding=True)
+    ms.fit(points)
+    
+    centers = []
+    boxes = []
+    
+    unique_labels = set(ms.labels_)
+    
+    for label_id in unique_labels:
+        cluster_mask = ms.labels_ == label_id
+        cluster_points = points[cluster_mask]
+        
+        # Use mean shift center
+        center = ms.cluster_centers_[label_id]
+        x_center = int(center[0])
+        y_center = int(center[1])
+        
+        # Bounding box
+        x_min, y_min = np.min(cluster_points, axis=0)
+        x_max, y_max = np.max(cluster_points, axis=0)
+        
+        padding = 12
+        x1 = max(0, x_min - padding)
+        y1 = max(0, y_min - padding)
+        x2 = min(heatmap.shape[1], x_max + padding)
+        y2 = min(heatmap.shape[0], y_max + padding)
+        
+        centers.append([x_center, y_center])
+        boxes.append([x1, y1, x2, y2])
+    
+    return centers, boxes
+
+def regional_maxima_nms(heatmap, min_distance=30, threshold=0.6):
+    """Regional maxima with non-maximum suppression."""
+    # Find local maxima
+    neighborhood_size = min_distance
+    local_max = maximum_filter(heatmap, size=neighborhood_size) == heatmap
+    
+    # Threshold
+    peaks = local_max & (heatmap > threshold)
+    
+    # Get peak coordinates and values
+    peak_coords = np.where(peaks)
+    peak_values = heatmap[peak_coords]
+    
+    # Sort by confidence
+    sorted_indices = np.argsort(peak_values)[::-1]
+    
+    centers = []
+    boxes = []
+    suppressed = np.zeros(len(sorted_indices), dtype=bool)
+    
+    for i in range(len(sorted_indices)):
+        if suppressed[i]:
+            continue
+            
+        idx = sorted_indices[i]
+        y, x = peak_coords[0][idx], peak_coords[1][idx]
+        
+        # Suppress nearby peaks
+        for j in range(i + 1, len(sorted_indices)):
+            if suppressed[j]:
+                continue
+            idx2 = sorted_indices[j]
+            y2, x2 = peak_coords[0][idx2], peak_coords[1][idx2]
+            
+            dist = np.sqrt((x - x2)**2 + (y - y2)**2)
+            if dist < min_distance:
+                suppressed[j] = True
+        
+        # Create box around peak
+        box_size = min_distance // 2
+        x1 = max(0, x - box_size)
+        y1 = max(0, y - box_size)
+        x2 = min(heatmap.shape[1], x + box_size)
+        y2 = min(heatmap.shape[0], y + box_size)
+        
+        centers.append([x, y])
+        boxes.append([x1, y1, x2, y2])
+    
+    return centers, boxes
+
+def morphological_blobs(heatmap, threshold=0.5, min_size=30, max_size=500):
+    """Morphological operations for robust blob detection."""
+    # Threshold
+    binary = (heatmap > threshold).astype(np.uint8)
+    
+    # Morphological operations
+    kernel_small = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    kernel_large = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+    
+    # Remove noise
+    binary = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel_small)
+    # Fill holes
+    binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel_large)
+    
+    # Find contours
+    contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    
+    centers = []
+    boxes = []
+    
+    for contour in contours:
+        area = cv2.contourArea(contour)
+        
+        if area < min_size or area > max_size * max_size:
+            continue
+        
+        # Get moments for centroid
+        M = cv2.moments(contour)
+        if M["m00"] != 0:
+            cx = int(M["m10"] / M["m00"])
+            cy = int(M["m01"] / M["m00"])
+        else:
+            continue
+        
+        # Bounding box
+        x, y, w, h = cv2.boundingRect(contour)
+        
+        padding = 8
+        x1 = max(0, x - padding)
+        y1 = max(0, y - padding)
+        x2 = min(heatmap.shape[1], x + w + padding)
+        y2 = min(heatmap.shape[0], y + h + padding)
+        
+        centers.append([cx, cy])
+        boxes.append([x1, y1, x2, y2])
+    
+    return centers, boxes
+
+def hierarchical_detection(heatmap, scales=[10, 20, 40], threshold=0.5):
+    """Multi-scale hierarchical blob detection for varying fish sizes."""
+    all_centers = []
+    all_boxes = []
+    all_scores = []
+    
+    for scale in scales:
+        # Smooth at this scale
+        smoothed = ndimage.gaussian_filter(heatmap, sigma=scale/4)
+        
+        # Find blobs at this scale
+        blobs = blob_log(smoothed, min_sigma=scale/2, max_sigma=scale*2, 
+                        threshold=threshold, overlap=0.3)
+        
+        for blob in blobs:
+            y, x, r = blob
+            y, x, r = int(y), int(x), int(r)
+            
+            # Score based on peak value and scale
+            score = smoothed[y, x] * (1.0 / (1.0 + np.abs(r - scale) / scale))
+            
+            padding = int(r * 0.3)
+            x1 = max(0, x - r - padding)
+            y1 = max(0, y - r - padding)
+            x2 = min(heatmap.shape[1], x + r + padding)
+            y2 = min(heatmap.shape[0], y + r + padding)
+            
+            all_centers.append([x, y])
+            all_boxes.append([x1, y1, x2, y2])
+            all_scores.append(score)
+    
+    # Non-maximum suppression
+    if len(all_boxes) == 0:
+        return [], []
+    
+    # Simple NMS
+    boxes_array = np.array(all_boxes)
+    scores_array = np.array(all_scores)
+    
+    # Sort by score
+    order = scores_array.argsort()[::-1]
+    
+    keep = []
+    while order.size > 0:
+        i = order[0]
+        keep.append(i)
+        
+        if order.size == 1:
+            break
+        
+        # Calculate IoU
+        xx1 = np.maximum(boxes_array[i, 0], boxes_array[order[1:], 0])
+        yy1 = np.maximum(boxes_array[i, 1], boxes_array[order[1:], 1])
+        xx2 = np.minimum(boxes_array[i, 2], boxes_array[order[1:], 2])
+        yy2 = np.minimum(boxes_array[i, 3], boxes_array[order[1:], 3])
+        
+        w = np.maximum(0, xx2 - xx1)
+        h = np.maximum(0, yy2 - yy1)
+        
+        inter = w * h
+        area_i = (boxes_array[i, 2] - boxes_array[i, 0]) * (boxes_array[i, 3] - boxes_array[i, 1])
+        area_rest = (boxes_array[order[1:], 2] - boxes_array[order[1:], 0]) * \
+                   (boxes_array[order[1:], 3] - boxes_array[order[1:], 1])
+        
+        iou = inter / (area_i + area_rest - inter)
+        
+        # Keep boxes with IoU less than threshold
+        inds = np.where(iou <= 0.3)[0]
+        order = order[inds + 1]
+    
+    final_centers = [all_centers[i] for i in keep]
+    final_boxes = [all_boxes[i] for i in keep]
+    
+    return final_centers, final_boxes
+
+def laplacian_of_gaussian_blobs(heatmap, sigma_range=(5, 50), num_sigma=10, threshold=0.3):
+    """LoG blob detection with enhanced parameters for underwater scenes."""
+    # Apply LoG at multiple scales
+    sigma_list = np.linspace(sigma_range[0], sigma_range[1], num_sigma)
+    
+    # Create scale space
+    scale_space = []
+    for sigma in sigma_list:
+        # Apply Gaussian
+        gaussian = ndimage.gaussian_filter(heatmap, sigma)
+        # Apply Laplacian
+        laplacian = ndimage.gaussian_laplace(gaussian, sigma) * sigma ** 2
+        scale_space.append(laplacian)
+    
+    scale_space = np.array(scale_space)
+    
+    # Find local maxima in scale space
+    local_maxima_3d = (scale_space == maximum_filter(scale_space, size=(3, 5, 5)))
+    
+    # Threshold
+    local_maxima_3d &= (scale_space > threshold)
+    
+    # Get blob locations
+    blobs = np.where(local_maxima_3d)
+    
+    centers = []
+    boxes = []
+    
+    for i in range(len(blobs[0])):
+        scale_idx = blobs[0][i]
+        y = blobs[1][i]
+        x = blobs[2][i]
+        
+        sigma = sigma_list[scale_idx]
+        r = int(sigma * np.sqrt(2))
+        
+        padding = int(r * 0.4)
+        x1 = max(0, x - r - padding)
+        y1 = max(0, y - r - padding)
+        x2 = min(heatmap.shape[1], x + r + padding)
+        y2 = min(heatmap.shape[0], y + r + padding)
+        
+        centers.append([x, y])
+        boxes.append([x1, y1, x2, y2])
+    
+    return centers, boxes
+
+# Dictionary of all detection methods for easy switching
+DETECTION_METHODS = {
+    'watershed': watershed_peaks,
+    'adaptive_threshold': adaptive_threshold_blobs,
+    'dbscan': dbscan_clustering_blobs,
+    'mean_shift': mean_shift_blobs,
+    'regional_maxima': regional_maxima_nms,
+    'morphological': morphological_blobs,
+    'hierarchical': hierarchical_detection,
+    'log': laplacian_of_gaussian_blobs
+}
+
+# Select which method to use
+DETECTION_METHOD = 'mean_shift'  # Change this to try different methods
 
 for i, frame in enumerate(files, start=1):
     start = time.time()
@@ -188,45 +616,12 @@ for i, frame in enumerate(files, start=1):
 
     heatmap = (heatmap - np.min(heatmap)) / (np.max(heatmap) - np.min(heatmap))  # Normalize to [0, 1]
     print(f"{time.time() - start} to normalize heatmaps")
-    # plot_heatmap(img, heatmap, i)
-
-    heatmap_8bit = (heatmap * 255).astype(np.uint8)
-
-    threshold_value = 200
-    _, binary_mask = cv2.threshold(heatmap_8bit, threshold_value, 255, cv2.THRESH_BINARY)
-
-    kernel = np.ones((5,5),np.uint8)
-    binary_mask = cv2.morphologyEx(binary_mask, cv2.MORPH_OPEN, kernel) # Removes noise
-    binary_mask = cv2.morphologyEx(binary_mask, cv2.MORPH_CLOSE, kernel) # Fills holes
-
-    contours, _ = cv2.findContours(binary_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-    xyxy_boxes = []
-    box_centers = []
-    min_contour_area = 100
-    for cnt in contours:
-        if cv2.contourArea(cnt) > min_contour_area:
-            x, y, w, h = cv2.boundingRect(cnt)
-            xyxy_boxes.append([x, y, x + w, y + h])
-            box_centers.append([x + w/2, y + h/2])
-
-    # plot_heatmap_and_boxes(img, heatmap, xyxy_boxes, i)
-
-    # blobs = blob_log(heatmap, min_sigma=10, max_sigma=500, threshold=0.05)
-    # blobs = blob_dog(heatmap, min_sigma=10, max_sigma=500, threshold=0.05)
-
-    # plot_blobs(img, blobs, i)
-
-    print(f"{time.time() - start} to get blobs")
-
-    # xyxy_blobs = []
-    # for blob in blobs:
-    #     y, x, r = blob
-    #     y, x, r = int(y), int(x), int(r)
-    #     x1, y1 = x - r, y - r
-    #     x2, y2 = x + r, y + r
-    #
-    #     xyxy_blobs.append([x1, y1, x2, y2])
+    
+    # Use selected detection method
+    detection_func = DETECTION_METHODS[DETECTION_METHOD]
+    box_centers, xyxy_boxes = detection_func(heatmap)
+    
+    print(f"{time.time() - start} to get blobs using {DETECTION_METHOD}, found {len(box_centers)} bass")
 
     # SAM2
     img = Image.open(frame_path)
