@@ -1,0 +1,7 @@
+train: ./bass_dataset/images/train
+
+val: ./bass_dataset/images/val
+
+nc: 1
+
+names: ['black_sea_bass']

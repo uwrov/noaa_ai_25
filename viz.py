@@ -187,30 +187,46 @@ def plot_heatmap_and_boxes(img, heatmap, boxes, i):
     plt.savefig(f"./dift_output/{i}.png")
     plt.close()
 
-def plot_heatmap_and_boxes_and_masks(img, heatmap, boxes, masks, i):
+def plot_heatmap_and_boxes_and_masks(img, pos_heatmap, neg_heatmap, heatmap, boxes, masks, final_boxes, i):
     img_for_viz = np.array(img) 
 
-    fig, (ax1, ax2, ax3, ax4) = plt.subplots(1, 4, figsize=(40, 10))
+    fig, axes = plt.subplots(3, 3, figsize=(30, 30))
+    ax1, ax2, ax3, ax4, ax5, ax6, ax7, ax8, ax9 = axes.flatten()
 
     ax1.imshow(img_for_viz)
     ax1.set_title('Original Image')
     ax1.axis('off')
 
     ax2.imshow(img_for_viz)
-    ax2.imshow(heatmap, cmap='jet', alpha=0.5)
-    ax2.set_title('Image with Heatmap')
+    ax2.imshow(pos_heatmap, cmap='jet', alpha=0.5)
+    ax2.set_title('Image with Pos Heatmap')
     ax2.axis('off')
 
     ax3.imshow(img_for_viz)
-    for box in boxes:
-        show_box(box, ax3)
+    ax3.imshow(neg_heatmap, cmap='jet', alpha=0.5)
+    ax3.set_title('Image with Neg Heatmap')
     ax3.axis('off')
 
     ax4.imshow(img_for_viz)
-    for mask in masks:
-        show_mask(mask[0], ax4, random_color=True)
-
+    ax4.imshow(heatmap, cmap='jet', alpha=0.5)
+    ax4.set_title('Image with Heatmap')
     ax4.axis('off')
+
+    ax5.imshow(img_for_viz)
+    for box in boxes:
+        show_box(box, ax5)
+    ax5.axis('off')
+
+    ax6.imshow(img_for_viz)
+    for mask in masks:
+        show_mask(mask[0], ax6, random_color=True)
+
+    ax6.axis('off')
+
+    ax7.imshow(img_for_viz)
+    for box in final_boxes:
+        show_box(box, ax7)
+    ax7.axis('off')
 
     plt.tight_layout()
     plt.savefig(f"./sam2_output/{i}.png")

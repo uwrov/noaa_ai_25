@@ -151,12 +151,60 @@ def get_heatmap(src_vecs, target_vec):
 
 files = os.listdir(dir)
 RANDOM = True
-NEG_WEIGHT = 0.75
+NEG_WEIGHT = 2
 
 if RANDOM:
     random.shuffle(files)
 else:
     files = sorted(files)
+
+def masks_to_boxes(masks):
+    masks = masks.squeeze(1)
+    xyxy_boxes = []
+
+    for mask in masks:
+        xyxy_box = []
+        mask_coords = np.where(mask == 1)
+        xyxy_box.append(np.min(mask_coords[1]))
+        xyxy_box.append(mask_coords[0][0])
+        xyxy_box.append(np.max(mask_coords[1]))
+        xyxy_box.append(mask_coords[0][-1])
+
+        if xyxy_box[2] - xyxy_box[0] < 600:
+            xyxy_boxes.append(xyxy_box)
+
+    return xyxy_boxes
+
+def postprocess_boxes(boxes, containment_threshold=0.8):
+    x1 = boxes[:, 0]
+    y1 = boxes[:, 1]
+    x2 = boxes[:, 2]
+    y2 = boxes[:, 3]
+
+    areas = (x2 - x1) * (y2 - y1)
+    order = areas.argsort()[::-1]
+
+    keep = []
+    while order.size > 0:
+        i = order[0]
+        keep.append(i)
+
+        xx1 = np.maximum(x1[i], x1[order[1:]])
+        yy1 = np.maximum(y1[i], y1[order[1:]])
+        xx2 = np.minimum(x2[i], x2[order[1:]])
+        yy2 = np.minimum(y2[i], y2[order[1:]])
+
+        w = np.maximum(0.0, xx2 - xx1)
+        h = np.maximum(0.0, yy2 - yy1)
+        intersection = w * h
+
+        containment_metric = intersection / (areas[order[1:]] + 1e-5)
+
+        inds = np.where(containment_metric <= containment_threshold)[0]
+
+        order = order[inds + 1]
+
+    return boxes[keep]
 
 # ============= BLOB DETECTION ALGORITHMS SUITE =============
 
@@ -565,7 +613,8 @@ DETECTION_METHODS = {
 }
 
 # Select which method to use
-DETECTION_METHOD = 'mean_shift'  # Change this to try different methods
+DETECTION_METHOD = 'watershed'  # Change this to try different methods
+AUTO_MASK = False
 
 for i, frame in enumerate(files, start=1):
     start = time.time()
@@ -584,56 +633,73 @@ for i, frame in enumerate(files, start=1):
     print(f"Processing frame {i}...")
     frame_path = os.path.join(dir, frame)
     print(frame_path)
-    # DIFT
-    img = Image.open(frame_path)
-    img = img.convert('RGB')
-    img = img.resize((DIFT_IMG_SIZE, DIFT_IMG_SIZE))
-    img_tensor = PIL_to_tensor(img).float() / 255.0
-    img_features = dift.forward(img_tensor, prompt=prompt, ensemble_size=8)
-    img_features = nn.Upsample(size=(DIFT_IMG_SIZE, DIFT_IMG_SIZE), mode='bilinear')(img_features)
-    C = img_features.shape[1]
-    img_features = img_features.view(1, C, DIFT_IMG_SIZE ** 2)
-    img_features = F.normalize(img_features, p=2, dim=1)
+    if AUTO_MASK:
+        img = Image.open(frame_path)
+        img = np.array(img.convert("RGB"))
+        masks = mask_generator.generate(img)
+        plt.figure(figsize=(20, 20))
+        plt.imshow(img)
+        show_anns(masks)
+        plt.axis('off')
+        plt.savefig(f"./sam2_output/{i}.png")
+    else:
+        # DIFT
+        img = Image.open(frame_path)
+        img = img.convert('RGB')
+        img = img.resize((DIFT_IMG_SIZE, DIFT_IMG_SIZE))
+        img_tensor = PIL_to_tensor(img).float() / 255.0
+        img_features = dift.forward(img_tensor, prompt=prompt, ensemble_size=8)
+        img_features = nn.Upsample(size=(DIFT_IMG_SIZE, DIFT_IMG_SIZE), mode='bilinear')(img_features)
+        C = img_features.shape[1]
+        img_features = img_features.view(1, C, DIFT_IMG_SIZE ** 2)
+        img_features = F.normalize(img_features, p=2, dim=1)
 
-    heatmaps = []
-    print(f"{time.time() - start} to prep img")
+        pos_heatmaps = []
+        neg_heatmaps = []
+        print(f"{time.time() - start} to prep img")
 
-    for j, source_features in enumerate(ground_truth_features):
-        if len(pos_source_vectors[j]) > 0:
-            pos_heatmaps = get_heatmap(pos_source_vectors[j], img_features)
-            
-            heatmaps.extend(list(pos_heatmaps))
+        for j, source_features in enumerate(ground_truth_features):
+            if len(pos_source_vectors[j]) > 0:
+                pos_heatmap = get_heatmap(pos_source_vectors[j], img_features)
+                
+                pos_heatmaps.extend(list(pos_heatmap))
 
-        if len(neg_source_vectors[j]) > 0:
-            neg_heatmaps = get_heatmap(neg_source_vectors[j], img_features)
-            
-            weighted_neg_heatmaps = neg_heatmaps * -NEG_WEIGHT
-            
-            heatmaps.extend(list(weighted_neg_heatmaps))
-    print(f"{time.time() - start} to get heatmaps")
+            if len(neg_source_vectors[j]) > 0:
+                neg_heatmap = get_heatmap(neg_source_vectors[j], img_features)
+                
+                neg_heatmaps.extend(list(neg_heatmap))
+        print(f"{time.time() - start} to get heatmaps")
 
-    heatmap = torch.mean(torch.stack(heatmaps), axis=0).detach().cpu().numpy()
+        pos_heatmaps = torch.mean(torch.stack(pos_heatmaps), axis=0)
+        neg_heatmaps = torch.mean(torch.stack(neg_heatmaps), axis=0)
+        
+        heatmap = (pos_heatmaps + neg_heatmaps * -NEG_WEIGHT).detach().cpu().numpy()
+        pos_heatmaps = pos_heatmaps.detach().cpu().numpy()
+        neg_heatmaps = neg_heatmaps.detach().cpu().numpy()
 
-    heatmap = (heatmap - np.min(heatmap)) / (np.max(heatmap) - np.min(heatmap))  # Normalize to [0, 1]
-    print(f"{time.time() - start} to normalize heatmaps")
-    
-    # Use selected detection method
-    detection_func = DETECTION_METHODS[DETECTION_METHOD]
-    box_centers, xyxy_boxes = detection_func(heatmap)
-    
-    print(f"{time.time() - start} to get blobs using {DETECTION_METHOD}, found {len(box_centers)} bass")
+        heatmap = (heatmap - np.min(heatmap)) / (np.max(heatmap) - np.min(heatmap))  # Normalize to [0, 1]
+        print(f"{time.time() - start} to normalize heatmaps")
+        
+        # Use selected detection method
+        detection_func = DETECTION_METHODS[DETECTION_METHOD]
+        box_centers, xyxy_boxes = detection_func(heatmap)
+        
+        print(f"{time.time() - start} to get blobs using {DETECTION_METHOD}, found {len(box_centers)} bass")
 
-    # SAM2
-    img = Image.open(frame_path)
-    img = img.resize((DIFT_IMG_SIZE, DIFT_IMG_SIZE))
-    img = np.array(img.convert("RGB"))
+        # SAM2
+        img = Image.open(frame_path)
+        img = img.resize((DIFT_IMG_SIZE, DIFT_IMG_SIZE))
+        img = np.array(img.convert("RGB"))
 
-    predictor.set_image(img)
+        predictor.set_image(img)
 
-    masks, scores, _ = predictor.predict(
-        point_coords=np.round(box_centers).astype(np.uint16).reshape(len(xyxy_boxes), 1, 2),
-        point_labels=np.ones(len(xyxy_boxes)).reshape(len(xyxy_boxes), 1),
-        multimask_output=False,
-    )
+        masks, scores, _ = predictor.predict(
+            point_coords=np.round(box_centers).astype(np.uint16).reshape(len(xyxy_boxes), 1, 2),
+            point_labels=np.ones(len(xyxy_boxes)).reshape(len(xyxy_boxes), 1),
+            multimask_output=False,
+        )
 
-    plot_heatmap_and_boxes_and_masks(img, heatmap, xyxy_boxes, masks, i)
+        bad_boxes = masks_to_boxes(masks)
+        good_boxes = postprocess_boxes(np.array(bad_boxes))
+
+        plot_heatmap_and_boxes_and_masks(img, pos_heatmaps, neg_heatmaps, heatmap, xyxy_boxes, masks, good_boxes, i)
