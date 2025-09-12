@@ -60,6 +60,7 @@ def plot_and_label_image(img_path, img_size):
         
         x, y = event.xdata, event.ydata
 
+        # First click per rectangle, draw crosshair
         if top_left is None:
             top_left = (x, y)
             h_line = ax.axhline(y=y, color='white', linewidth=1, linestyle='--')
@@ -68,6 +69,7 @@ def plot_and_label_image(img_path, img_size):
 
             plt.draw()
 
+        # Second click per rectangle, draw box and remove crosshair
         else:
             # Ensure x_min < x_max and y_min < y_max
             x_min = min(top_left[0], x)
@@ -86,6 +88,10 @@ def plot_and_label_image(img_path, img_size):
 
     def on_key(event):
         nonlocal top_left, crosshair_lines
+
+        # Handle backspace:
+        # If the crosshair is drawn, remove that
+        # Else, remove the last drawn box
         if event.key == 'backspace':
             if top_left is not None:
                 for line in crosshair_lines:
@@ -105,6 +111,7 @@ def plot_and_label_image(img_path, img_size):
     return xyxy_boxes
 
 def main():
+    # Load and randomize all frames
     all_frames = os.listdir(SOURCE_DIR)
     random.shuffle(all_frames)
 
@@ -116,7 +123,8 @@ def main():
     total_annotated_files = len(annotated_files) / 2
     print(f"Starting with {total_annotated_files} files")
 
-    for i, frame_name in enumerate(all_frames):
+    for frame_name in all_frames:
+        # Don't want to label the same frame twice
         if frame_name in annotated_files:
             print(f"Skipping already annotated frame: {frame_name}")
             continue
@@ -133,6 +141,7 @@ def main():
 
         yolo_formatted_boxes = convert_xyxy_to_yolo(xyxy_pixel_boxes, IMG_SIZE, IMG_SIZE)
 
+        # Here's where we do the validation split
         if random.random() > VAL_SPLIT:
             target_img_dir = train_img_dir
             target_label_dir = train_label_dir
@@ -140,11 +149,13 @@ def main():
             target_img_dir = val_img_dir
             target_label_dir = val_label_dir
         
+        # Save image
         img_to_save = Image.open(frame_path).convert('RGB').resize((IMG_SIZE, IMG_SIZE))
         base_name = os.path.splitext(frame_name)[0]
         img_save_path = os.path.join(target_img_dir, base_name + '.jpg')
         img_to_save.save(img_save_path, 'JPEG')
 
+        # Save labels
         label_save_path = os.path.join(target_label_dir, base_name + '.txt')
         with open(label_save_path, 'w') as f:
             for box in yolo_formatted_boxes:

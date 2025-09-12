@@ -1,104 +1,86 @@
 import os
 
 import torch
-import numpy as np
-from PIL import Image
-import torchvision.transforms as transforms
-import random
 from ultralytics import YOLO
-import time
 import cv2
 
+# Load all the frames
+dir = "frames"
+files = sorted(os.listdir(dir))
+
+MODEL_PATH = "./runs/detect/yolo_bass_detector_run4/weights/best.pt"
+OUTPUT_VIDEO_PATH = './output_video.mp4'
 IMG_SIZE = 896
+CONFIDENCE_THRESHOLD = 0.1
+IOU_THRESHOLD = 0.8
+VIDEO_FPS = 30
 
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
 
-dir = "frames"
-
-PIL_to_tensor = transforms.Compose([
-    transforms.PILToTensor()
-])
-
-files = os.listdir(dir)
-RANDOM = False
-MODEL_PATH = "./runs/detect/yolo_bass_detector_run4/weights/best.pt"
-OUTPUT_VIDEO_PATH = './output_video.mp4'
-
-CONFIDENCE_THRESHOLD = 0.01
-IOU_THRESHOLD = 0.8
-VIDEO_FPS = 30
-MAX_FRAME = 500000
-
-if RANDOM:
-    random.shuffle(files)
-else:
-    files = sorted(files)
-
-files = files[:MAX_FRAME]
-
 model = YOLO(MODEL_PATH)
 
+# Take the first frame to set up video and scaling factors
 first_frame_path = os.path.join(dir, files[0])
 first_frame_img = cv2.imread(first_frame_path)
-height, width, _ = cv2.resize(first_frame_img, (IMG_SIZE, IMG_SIZE)).shape
+height, width = first_frame_img.shape[:2]
+
+x_scale = width / IMG_SIZE
+y_scale = height / IMG_SIZE
+
+# Set up video
 fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-out_video = cv2.VideoWriter(OUTPUT_VIDEO_PATH, fourcc, VIDEO_FPS, (IMG_SIZE, IMG_SIZE))
-count_data = []
+out_video = cv2.VideoWriter(OUTPUT_VIDEO_PATH, fourcc, VIDEO_FPS, (width, height))
 
 for i, frame in enumerate(files, start=1):
-    start = time.time()
-
-    # First frame a fish appears is 188
-    # if i < 190:
-    #     continue
-
-    # Process every few frames for now
-    # if i % 10 != 0:
-    #     continue
-
-    # if i != 730:
-    #     continue
-
-    # print(f"Processing frame {i}...")
+    # Load image twice, once for the model and once for the video
     frame_path = os.path.join(dir, frame)
-    img = Image.open(frame_path).convert('RGB').resize((IMG_SIZE, IMG_SIZE))
-    frame = np.array(img)
-    frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
-    results = model.track(frame, persist=True, conf=CONFIDENCE_THRESHOLD, iou=IOU_THRESHOLD, verbose=False)
+    original_frame = cv2.imread(frame_path)
+    inference_frame = cv2.resize(original_frame, (IMG_SIZE, IMG_SIZE))
 
-    annotated_frame = frame.copy()
+    # Pass through YOLO
+    results = model.track(inference_frame, persist=True, conf=CONFIDENCE_THRESHOLD, iou=IOU_THRESHOLD, verbose=False)
+
+    # Annotate frame with bounding boxes and count
+    annotated_frame = original_frame.copy()
     boxes = results[0].boxes
     if boxes.id is not None:
         xyxys = boxes.xyxy.cpu().numpy().astype(int)
         confs = boxes.conf.cpu().numpy()
         
         for xyxy, conf in zip(xyxys, confs):
-            cv2.rectangle(annotated_frame, (xyxy[0], xyxy[1]), (xyxy[2], xyxy[3]), (0, 255, 0), thickness=2)
+            # We have to scale because the original frame was resized to pass through YOLO
+            x1_scaled = int(xyxy[0] * x_scale)
+            y1_scaled = int(xyxy[1] * y_scale)
+            x2_scaled = int(xyxy[2] * x_scale)
+            y2_scaled = int(xyxy[3] * y_scale)
             
+            # Draw bounding box
+            cv2.rectangle(annotated_frame, (x1_scaled, y1_scaled), (x2_scaled, y2_scaled), (0, 255, 0), thickness=2)
+            
+            # Write likelihood
             label = f"{conf:.2f}"
             
             font_scale = 0.5
             font_thickness = 1
             
-            label_position = (xyxy[0], xyxy[1] - 10)
+            label_position = (x1_scaled, y1_scaled - 10)
             
             cv2.putText(annotated_frame, label, label_position, cv2.FONT_HERSHEY_SIMPLEX, font_scale, (255, 255, 255), font_thickness, cv2.LINE_AA)
 
+    # Count number of fish and write it in the top left
     fish_count = 0
     if results[0].boxes.id is not None:
         fish_count = len(results[0].boxes.id)
     
-    timestamp_sec = i / VIDEO_FPS
-    count_data.append({'timestamp_sec': timestamp_sec, 'fish_count': fish_count})
-    
     count_text = f"Black Sea Bass Count: {fish_count}"
+    cv2.putText(annotated_frame, count_text, (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2, cv2.LINE_AA)
 
+    # Log number of fish every second for spreadsheet
+    timestamp_sec = i / VIDEO_FPS
+    
     if timestamp_sec % 1 == 0:
         print(f"Fish at {timestamp_sec} seconds: {fish_count}")
-
-    cv2.putText(annotated_frame, count_text, (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2, cv2.LINE_AA)
     
     out_video.write(annotated_frame)
 
 out_video.release()
-

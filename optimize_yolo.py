@@ -1,23 +1,9 @@
 import optuna
-import tempfile
-import os
 from ultralytics import YOLO
 from pathlib import Path
-import yaml
 import shutil
 
 def objective(trial):
-    """
-    Optuna objective function for YOLO11 hyperparameter optimization.
-    
-    Args:
-        trial: Optuna trial object
-        
-    Returns:
-        float: Validation mAP50-95 score (metric to maximize)
-    """
-    
-    # Suggest hyperparameters
     hyperparams = {
         # Learning rate parameters
         'lr0': trial.suggest_float('lr0', 1e-5, 1e-1, log=True),
@@ -66,24 +52,21 @@ def objective(trial):
     project_dir = f"optuna_trials"
     
     try:
-        # Load model
         model = YOLO('yolo11x.pt')
         
-        # Train with suggested hyperparameters
         results = model.train(
             data='bass_dataset.yml',
-            epochs=1000,  # Reduced epochs for faster optimization
+            epochs=1000,
             name=trial_name,
             project=project_dir,
-            patience=10,  # Early stopping
-            verbose=False,  # Reduce output clutter
-            plots=False,   # Disable plots to save time
-            save=True,    # Don't save intermediate models
-            cache=True,    # Enable caching for faster data loading
+            patience=10,
+            verbose=False,
+            plots=False,
+            save=True,
+            cache=True,
             **hyperparams  # Apply suggested hyperparameters
         )
         
-        # Extract validation mAP50-95
         val_map = results.results_dict.get('metrics/mAP50-95(B)', 0.0)
 
         trial_dir = Path(project_dir) / trial_name
@@ -97,14 +80,6 @@ def objective(trial):
         return 0.0  # Return 0 for failed trials
 
 def optimize_yolo_hyperparameters(n_trials=100, timeout=None):
-    """
-    Run Optuna optimization for YOLO11 hyperparameters.
-    
-    Args:
-        n_trials (int): Number of optimization trials
-        timeout (int): Maximum time in seconds (None for no limit)
-    """
-    
     sampler = optuna.samplers.TPESampler(n_startup_trials=100)
     study = optuna.create_study(
         direction='maximize',
@@ -129,49 +104,7 @@ def optimize_yolo_hyperparameters(n_trials=100, timeout=None):
     for key, value in study.best_params.items():
         print(f"  {key}: {value}")
     
-    # Save best parameters to YAML file
-    best_params_file = 'best_hyperparameters.yaml'
-    with open(best_params_file, 'w') as f:
-        yaml.dump(study.best_params, f, default_flow_style=False)
-    print(f"\nBest parameters saved to: {best_params_file}")
-    
     return study
 
-def train_final_model(hyperparams_file='best_hyperparameters.yaml'):
-    """
-    Train the final model with optimized hyperparameters.
-    
-    Args:
-        hyperparams_file (str): Path to YAML file with best hyperparameters
-    """
-    
-    # Load best hyperparameters
-    with open(hyperparams_file, 'r') as f:
-        best_params = yaml.safe_load(f)
-    
-    print("Training final model with optimized hyperparameters...")
-    print("Best parameters:")
-    for key, value in best_params.items():
-        print(f"  {key}: {value}")
-    
-    # Train final model
-    model = YOLO('yolo11x.pt')
-    results = model.train(
-        data='bass_dataset.yml',
-        epochs=1000,  # Full training
-        name='yolo_bass_detector_optimized',
-        patience=25,
-        **best_params
-    )
-    
-    print("Final model training completed!")
-    return results
-
 if __name__ == '__main__':
-    # Run optimization
     study = optimize_yolo_hyperparameters(n_trials=1000)
-    
-    # Optionally train final model with best parameters
-    train_final = input("\nTrain final model with best parameters? (y/n): ")
-    if train_final.lower() == 'y':
-        train_final_model()
