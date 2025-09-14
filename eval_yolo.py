@@ -8,7 +8,8 @@ import cv2
 dir = "frames"
 files = sorted(os.listdir(dir))
 
-MODEL_PATH = "./runs/detect/yolo_bass_detector_run4/weights/best.pt"
+MODEL_PATH = "./best.pt"
+# MODEL_PATH = "./runs/detect/yolo_bass_detector_run4/weights/best.pt"
 OUTPUT_VIDEO_PATH = './output_video.mp4'
 IMG_SIZE = 896
 CONFIDENCE_THRESHOLD = 0.1
